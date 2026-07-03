@@ -1,9 +1,29 @@
+use std::collections::HashMap;
 
-
-use std::sync::Arc;
-
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
-use tokio::{net::TcpStream, sync::Mutex, time::Instant};
+use tokio::{net::TcpStream, time::Instant};
+
+pub struct Logs {
+    pub logs: IndexMap<u64, u64>
+}
+
+pub struct EntryCount {
+    pub term: u64,
+    pub votes: u64
+}
+
+pub struct ElectionCount {
+    pub term: u64,
+    pub votes: u64
+}
+
+pub struct TempData {
+    pub commands: HashMap<u64, String>
+}
+pub struct PermanentData {
+    pub commands: HashMap<u64, String>
+}
 
 pub struct Peer {
     pub id: u64,
@@ -33,10 +53,21 @@ pub struct ThisNode {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct Entry {
+    pub term: u64,
+    pub command: String
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum Rpc {
     Hearbeat {
         term: u64,
-        leader_id: u64
+        leader_id: u64,
+        entries: Vec<Entry>
+    },
+    HearbeatResponse {
+        term: u64,
+        recieved: bool
     },
     RequestVote {
         term: u64,
@@ -47,6 +78,10 @@ pub enum Rpc {
         granted: bool
     },
     LeaderAnnounce {
-        leader_id: u64
+        leader_id: u64 
+    },
+    AppendEntries {
+        term: u64,
+        append: bool
     }
 }

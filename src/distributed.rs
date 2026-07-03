@@ -1,45 +1,79 @@
-use std::{sync::Arc};
+use std::{clone, collections::HashMap, sync::Arc};
 
 use bytes::BytesMut;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
     sync::Mutex,
-    time::{Instant},
+    time::Instant,
 };
 
-use crate::types::{Rpc, ThisNode};
+use crate::types::{ElectionCount, EntryCount, Logs, PermanentData, Rpc, TempData, ThisNode};
 
 pub async fn request_reader(
     mut conn: TcpStream,
     me: Arc<Mutex<ThisNode>>,
     heartbeat_guard: Arc<Mutex<Instant>>,
+    data: Arc<Mutex<PermanentData>>,
+    temp_data: Arc<Mutex<TempData>>,
+    entry_vote_count: Arc<Mutex<EntryCount>>,
+    election_vote_count: Arc<Mutex<ElectionCount>>,
+    logs_guard: Arc<Mutex<Logs>>
 ) {
     let mut buf = BytesMut::new();
     loop {
         if let Some(s) = buf.iter().position(|x| *x == b'\n') {
-            vote_caster(&mut buf, s, heartbeat_guard.clone(), &mut conn, me.clone()).await;
+            message_processor(
+                &mut buf,
+                s,
+                heartbeat_guard.clone(),
+                &mut conn,
+                me.clone(),
+                data.clone(),
+                temp_data.clone(),
+                entry_vote_count.clone(),
+                election_vote_count.clone(),
+                logs_guard.clone()
+            )
+            .await;
         }
+
         let n = conn.read_buf(&mut buf).await.unwrap();
+
         if n == 0 {
             println!("Broke");
             break;
         }
 
         if let Some(s) = buf.iter().position(|x| *x == b'\n') {
-            vote_caster(&mut buf, s,  heartbeat_guard.clone(), &mut conn, me.clone()).await;
-     
+            message_processor(
+                &mut buf,
+                s,
+                heartbeat_guard.clone(),
+                &mut conn,
+                me.clone(),
+                data.clone(),
+                temp_data.clone(),
+                entry_vote_count.clone(),
+                election_vote_count.clone(),
+                logs_guard.clone()
+            )
+            .await;
         }
     }
 }
 
-
-pub async fn vote_caster(
+pub async fn message_processor(
     buf: &mut BytesMut,
     pos: usize,
     heartbeat_guard: Arc<Mutex<Instant>>,
     stream: &mut TcpStream,
-    me: Arc<Mutex<ThisNode>>
+    me: Arc<Mutex<ThisNode>>,
+    data: Arc<Mutex<PermanentData>>,
+    temp_data: Arc<Mutex<TempData>>,
+    entry_vote_count: Arc<Mutex<EntryCount>>,
+    election_vote_count: Arc<Mutex<ElectionCount>>,
+    logs_guard: Arc<Mutex<Logs>>
 ) {
     let bytes = buf.split_to(pos + 1);
     println!("{}", String::from_utf8(bytes.to_vec()).unwrap());
@@ -54,13 +88,50 @@ pub async fn vote_caster(
             vote.push(b'\n');
             stream.write_all(&vote).await.unwrap();
         }
-        Rpc::Hearbeat { term, leader_id } => {
+        Rpc::VoteResponse { term, granted } => {
+            if granted == true {
+                let mut guard = election_vote_count.lock().await;
+                guard.votes += 1
+            }
+        }
+        Rpc::Hearbeat {
+            term,
+            leader_id,
+            entries,
+        } => {
             let mut heartbeat = heartbeat_guard.lock().await;
             *heartbeat = Instant::now();
+            if entries.len() > 0 {
+                let mut data_guard = temp_data.lock().await;
+                for i in entries.iter() {
+                    data_guard.commands.insert(term, i.command.clone());
+                }
+            };
+            let mut msg = serde_json::to_vec(&Rpc::HearbeatResponse {term: term,  recieved: true }).unwrap();
+            msg.push(b'\n');
+            let _ = stream.write_all(&msg).await;
+        }
+        Rpc::HearbeatResponse { term, recieved } => {
+            let mut votes = entry_vote_count.lock().await;
+            if recieved == true {
+                votes.votes += 1
+            } 
         }
         Rpc::LeaderAnnounce { leader_id } => {
             let mut node = me.lock().await;
             node.current_leader = Some(leader_id);
+        }
+        Rpc::AppendEntries { term, append } => {
+            if append == true {
+                let mut perm_data = data.lock().await;
+                let mut temp_data = temp_data.lock().await;
+                for i in temp_data.commands.drain() {
+                    perm_data.commands.insert(i.0, i.1);
+                }
+                let mut logs = logs_guard.lock().await;
+                let last_index = logs.logs.last().unwrap().0.clone();
+                logs.logs.insert(last_index + 1, term);
+            }
         }
         _ => {}
     }
