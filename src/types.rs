@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
-use tokio::{net::TcpStream, time::Instant};
+use tokio::{net::{TcpStream, tcp::{OwnedReadHalf, OwnedWriteHalf}}, time::Instant};
 
 pub struct Logs {
     pub logs: IndexMap<u64, u64>
@@ -28,7 +28,7 @@ pub struct PermanentData {
 pub struct Peer {
     pub id: u64,
     pub addr: String,
-    pub conn: Option<TcpStream>
+    pub conn: Option<OwnedWriteHalf>
 }
 pub struct Node {
     pub id: u64,
@@ -41,6 +41,8 @@ pub enum Role {
     Follower,
     Candidate
 }
+
+
 
 pub struct ThisNode {
     pub id: u64,
@@ -83,5 +85,8 @@ pub enum Rpc {
     AppendEntries {
         term: u64,
         append: bool
+    },
+    SendEntry {
+        entries: Vec<Entry>
     }
 }

@@ -1,17 +1,14 @@
-use std::{clone, collections::HashMap, sync::Arc};
+use std::{sync::Arc};
 
 use bytes::BytesMut;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
-    sync::Mutex,
-    time::Instant,
+    io::{AsyncReadExt, AsyncWriteExt}, net::{tcp::OwnedReadHalf}, sync::Mutex, time::Instant,
 };
 
-use crate::types::{ElectionCount, EntryCount, Logs, PermanentData, Rpc, TempData, ThisNode};
+use crate::types::{ ElectionCount, EntryCount, Logs, PermanentData, Rpc, TempData, ThisNode};
 
 pub async fn request_reader(
-    mut conn: TcpStream,
+    mut conn: OwnedReadHalf,
     me: Arc<Mutex<ThisNode>>,
     heartbeat_guard: Arc<Mutex<Instant>>,
     data: Arc<Mutex<PermanentData>>,
@@ -27,7 +24,6 @@ pub async fn request_reader(
                 &mut buf,
                 s,
                 heartbeat_guard.clone(),
-                &mut conn,
                 me.clone(),
                 data.clone(),
                 temp_data.clone(),
@@ -40,6 +36,9 @@ pub async fn request_reader(
 
         let n = conn.read_buf(&mut buf).await.unwrap();
 
+
+        println!("{}", String::from_utf8(buf.to_vec()).unwrap());
+
         if n == 0 {
             println!("Broke");
             break;
@@ -50,7 +49,6 @@ pub async fn request_reader(
                 &mut buf,
                 s,
                 heartbeat_guard.clone(),
-                &mut conn,
                 me.clone(),
                 data.clone(),
                 temp_data.clone(),
@@ -67,7 +65,6 @@ pub async fn message_processor(
     buf: &mut BytesMut,
     pos: usize,
     heartbeat_guard: Arc<Mutex<Instant>>,
-    stream: &mut TcpStream,
     me: Arc<Mutex<ThisNode>>,
     data: Arc<Mutex<PermanentData>>,
     temp_data: Arc<Mutex<TempData>>,
@@ -80,13 +77,15 @@ pub async fn message_processor(
     let msg: Rpc = serde_json::from_slice(&bytes).unwrap();
     match msg {
         Rpc::RequestVote { term, candidate_id } => {
+            let mut node = me.lock().await;
+            let conn = node.peers.get_mut(candidate_id as usize).unwrap().conn.as_mut().unwrap();
             let mut vote = serde_json::to_vec(&Rpc::VoteResponse {
                 term,
                 granted: true,
             })
             .unwrap();
             vote.push(b'\n');
-            stream.write_all(&vote).await.unwrap();
+            conn.write_all(&vote).await.unwrap();
         }
         Rpc::VoteResponse { term, granted } => {
             if granted == true {
@@ -100,6 +99,8 @@ pub async fn message_processor(
             entries,
         } => {
             let mut heartbeat = heartbeat_guard.lock().await;
+            let mut node = me.lock().await;
+            let conn = node.peers.get_mut(leader_id as usize).unwrap().conn.as_mut().unwrap();
             *heartbeat = Instant::now();
             if entries.len() > 0 {
                 let mut data_guard = temp_data.lock().await;
@@ -109,7 +110,7 @@ pub async fn message_processor(
             };
             let mut msg = serde_json::to_vec(&Rpc::HearbeatResponse {term: term,  recieved: true }).unwrap();
             msg.push(b'\n');
-            let _ = stream.write_all(&msg).await;
+            let _ = conn.write_all(&msg).await;
         }
         Rpc::HearbeatResponse { term, recieved } => {
             let mut votes = entry_vote_count.lock().await;
@@ -120,6 +121,14 @@ pub async fn message_processor(
         Rpc::LeaderAnnounce { leader_id } => {
             let mut node = me.lock().await;
             node.current_leader = Some(leader_id);
+        }
+        Rpc::SendEntry { entries } => {
+            if entries.len() > 0 {
+                let mut data = temp_data.lock().await;
+                for i in entries.iter() {
+                    data.commands.insert(i.term, i.command.clone());
+                }
+            }
         }
         Rpc::AppendEntries { term, append } => {
             if append == true {
