@@ -42,8 +42,6 @@ pub enum Role {
     Candidate
 }
 
-
-
 pub struct ThisNode {
     pub id: u64,
     pub role: Role,

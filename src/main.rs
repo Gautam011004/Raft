@@ -35,6 +35,7 @@ async fn main() {
         logs: IndexMap::new(),
     }));
 
+
     let entry_vote_count = Arc::new(Mutex::new(EntryCount { term: 0, votes: 0 }));
     let election_vote_count = Arc::new(Mutex::new(ElectionCount { term: 0, votes: 0 }));
 
@@ -82,17 +83,9 @@ async fn main() {
         logs.clone(),
     ));
 
-    let connector = tokio::spawn(connect_to_peers(
-        me.clone(),
-        heartbeat.clone(),
-        data.clone(),
-        temp_data.clone(),
-        entry_vote_count.clone(),
-        election_vote_count.clone(),
-        logs.clone(),
-    ));
-
-    connector.await.unwrap();
+    connect_to_peers(
+        me.clone()
+    ).await;
 
     println!("Finished Setup");
 
@@ -124,13 +117,7 @@ async fn main() {
     tokio::spawn(async move {
         loop {
             retry_conn(
-                retry_node.clone(),
-                heartbeat.clone(),
-                data.clone(),
-                temp_data.clone(),
-                entry_vote_count.clone(),
-                election_vote_count.clone(),
-                logs.clone(),
+                retry_node.clone()
             )
             .await;
             sleep(Duration::from_secs(2)).await;
@@ -148,14 +135,7 @@ pub async fn consesus(
 ) {
     let mut node = me.lock().await;
     if node.role == Role::Leader {
-        let mut temp = temp_data.lock().await;
         let mut entries: Vec<Entry> = Vec::new();
-        for i in temp.commands.drain() {
-            entries.push(Entry {
-                term: i.0,
-                command: i.1,
-            });
-        }
         let leader_id = node.id.clone();
         let msg = Rpc::Hearbeat {
             term: node.current_term,
@@ -171,6 +151,16 @@ pub async fn consesus(
                 println!("Writin to {}", i.addr);
                 send_msg(bytes.clone(), i).await;
             }
+            {
+                let mut temp = temp_data.lock().await;
+                for i in temp.commands.drain() {
+                    entries.push(Entry {
+                        term: i.0,
+                        command: i.1,
+                    });
+                }   
+            
+            }
 
             if entries.len() == 0 {
                 sleep(Duration::from_secs(2)).await;
@@ -184,12 +174,11 @@ pub async fn consesus(
             if votes.votes >= 2 {
                 votes.votes = 0;
 
-                let mut msg = serde_json::to_vec(&Rpc::AppendEntries {
+                let msg = serde_json::to_vec(&Rpc::AppendEntries {
                     term: votes.term,
                     append: true,
                 })
                 .unwrap();
-                msg.push(b'\n');
 
                 for i in node.peers.iter_mut() {
                     if i.id == leader_id || i.conn.is_none() {
@@ -200,8 +189,15 @@ pub async fn consesus(
                 }
 
                 let mut logs = logs_guard.lock().await;
-                let last_index = logs.logs.last().unwrap().0.clone();
-                logs.logs.insert(last_index + 1, votes.term);
+                let last_index = match logs.logs.last() {
+                    Some(index) => {
+                        index.0.clone()
+                    },
+                    None => {
+                        0
+                    }
+                };
+                logs.logs.insert(last_index +  1, votes.term);
             };
         }
     }

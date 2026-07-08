@@ -36,9 +36,6 @@ pub async fn request_reader(
 
         let n = conn.read_buf(&mut buf).await.unwrap();
 
-
-        println!("{}", String::from_utf8(buf.to_vec()).unwrap());
-
         if n == 0 {
             println!("Broke");
             break;
@@ -125,6 +122,7 @@ pub async fn message_processor(
         Rpc::SendEntry { entries } => {
             if entries.len() > 0 {
                 let mut data = temp_data.lock().await;
+                println!("Got lock");
                 for i in entries.iter() {
                     data.commands.insert(i.term, i.command.clone());
                 }
@@ -138,8 +136,15 @@ pub async fn message_processor(
                     perm_data.commands.insert(i.0, i.1);
                 }
                 let mut logs = logs_guard.lock().await;
-                let last_index = logs.logs.last().unwrap().0.clone();
-                logs.logs.insert(last_index + 1, term);
+                let last_index = match logs.logs.last() {
+                    Some(index) => {
+                        index.0.clone()
+                    },
+                    None => {
+                        0
+                    }
+                };
+                logs.logs.insert(last_index +  1, term);
             }
         }
         _ => {}

@@ -11,34 +11,20 @@ use crate::{
     distributed::request_reader, types::{ElectionCount, EntryCount, Logs, Peer, PermanentData, TempData, ThisNode},
 };
 
-pub async fn connect_to_peers(me: Arc<Mutex<ThisNode>>,
-    heartbeat: Arc<Mutex<Instant>>,
-    data: Arc<Mutex<PermanentData>>,
-    temp_data: Arc<Mutex<TempData>>,
-    entry_vote_count: Arc<Mutex<EntryCount>>,
-    election_vote_count: Arc<Mutex<ElectionCount>>,
-    logs_guard: Arc<Mutex<Logs>>) {
+pub async fn connect_to_peers(me: Arc<Mutex<ThisNode>>) {
     let mut node = me.lock().await;
     let id = node.id.clone();
     for i in node.peers.iter_mut() {
         if i.id == id {
             continue;
         };
+        println!("Trying {}", i.addr);
         loop {
             match TcpStream::connect(&i.addr).await {
                 Ok(stream) => {
-                    let (read, write) = stream.into_split();
+                    let (_, write) = stream.into_split();
                     i.conn = Some(write);
-                    tokio::spawn(request_reader(
-                        read,
-                        me.clone(),
-                        heartbeat.clone(),
-                        data.clone(),
-                        temp_data.clone(),
-                        entry_vote_count.clone(),
-                        election_vote_count.clone(),
-                        logs_guard.clone()
-                    ));
+                    println!("{}", i.addr);
                     break;
                 }
                 Err(a) => {
@@ -51,13 +37,7 @@ pub async fn connect_to_peers(me: Arc<Mutex<ThisNode>>,
 }
 
 pub async fn retry_conn(
-    me: Arc<Mutex<ThisNode>>,
-    heartbeat: Arc<Mutex<Instant>>,
-    data: Arc<Mutex<PermanentData>>,
-    temp_data: Arc<Mutex<TempData>>,
-    entry_vote_count: Arc<Mutex<EntryCount>>,
-    election_vote_count: Arc<Mutex<ElectionCount>>,
-    logs_guard: Arc<Mutex<Logs>>) {
+    me: Arc<Mutex<ThisNode>>) {
     let mut node = me.lock().await;
     let my_id = node.id.clone();
     for i in node.peers.iter_mut() {
@@ -69,18 +49,8 @@ pub async fn retry_conn(
                 Ok(c) => c,
                 Err(_) => return,
             };
-            let (read, write) = conn.into_split();
+            let (_, write) = conn.into_split();
             i.conn = Some(write);
-            tokio::spawn(request_reader(
-                read,
-                me.clone(),
-                heartbeat.clone(),
-                data.clone(),
-                temp_data.clone(),
-                entry_vote_count.clone(),
-                election_vote_count.clone(),
-                logs_guard.clone()
-            ));
         }
     }
 }
@@ -97,7 +67,7 @@ pub async fn handle_connection(
 ) {
     loop {
         let (socket, a) = listener.accept().await.unwrap();
-        let (read, write) = socket.into_split();
+        let (read, _) = socket.into_split();
         tokio::spawn(request_reader(
             read,
             me.clone(),
